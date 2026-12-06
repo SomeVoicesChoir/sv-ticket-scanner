@@ -493,6 +493,10 @@ The two `FRONTEND - *.js` files are **standalone HTML/JS** that get copy-pasted 
 - Records: check-in time, scanner name
 - Shows running stats (total scanned, duplicates, errors)
 
+**The show is chosen by the PASSWORD** (`eventForPassword`): the first row in the feed whose `{Scanner Password}` matches, and every scan is then checked against that row's `{Event Name}`. So two performances sharing a password cannot both be scanned by typing it: the second one's tickets all read "Wrong Event". Give each performance its own password.
+
+**A link can fill the login in (6 Dec 2026).** sv-app's Box Office page opens `/?scannerName=Box%20Office#pw=<password>&event=<Event Name>`. `readDoorLink()` reads the fragment once and takes it off the address bar (a fragment is never sent to the server, so the password is not in the request logs; do not move it to the query). The password box is filled and the login says which show it opens, but nothing unlocks until Unlock Scanner is tapped. Where shows share a password, the show NAMED by the link wins. A device still unlocked for a different show is asked again, filled in, and its saved session is left alone until the tap. A link with a password that matches nothing changes nothing.
+
 ---
 
 ## Important Gotchas

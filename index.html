@@ -331,6 +331,7 @@
         <div id="loginScreen" class="login-screen">
             <h2>🔐 Authentication Required</h2>
             <p>Enter your name and event password</p>
+            <p id="doorLinkNote" style="display:none; font-weight:600;"></p>
             <input type="text" id="nameInput" placeholder="Your name" autocomplete="name">
             <input type="password" id="passwordInput" placeholder="Event password" autocomplete="off">
             <button onclick="authenticate()">Unlock Scanner</button>
@@ -401,6 +402,8 @@
         let selectedEvent = '';
         let selectedEventId = '';
         let availableEvents = [];
+        // A link from the app's Box Office page: { pw, event } or null. See readDoorLink().
+        let doorLink = null;
         let stats = {
             totalScanned: 0,
             successCount: 0,
@@ -424,11 +427,50 @@
             localStorage.removeItem('scanner_login_time');
         }
 
+        // A link from the app's Box Office page carries one show's door
+        // password and name in the URL FRAGMENT: #pw=<password>&event=<Event Name>.
+        // A fragment is never sent to the server, so the password stays out of
+        // the request logs. It is read once and taken off the address bar.
+        function readDoorLink() {
+            const raw = (window.location.hash || '').replace(/^#/, '');
+            if (!raw) return null;
+            let pw = '';
+            let event = '';
+            try {
+                const params = new URLSearchParams(raw);
+                pw = params.get('pw') || '';
+                event = params.get('event') || '';
+            } catch (e) {
+                return null;
+            }
+            if (!pw) return null;
+            try {
+                history.replaceState(null, '', window.location.pathname + window.location.search);
+            } catch (e) { /* the link still works with the fragment left in place */ }
+            return { pw: pw, event: event };
+        }
+
+        // The show a password opens. Two shows can share a password (a matinee
+        // and an evening): then the show NAMED by the link wins, and without a
+        // link it is the first one in the feed, as it always was.
+        function eventForPassword(password, preferredName) {
+            const matches = availableEvents.filter(e => e.scannerPassword && e.scannerPassword === password);
+            if (!matches.length) return null;
+            return (preferredName && matches.find(e => e.name === preferredName)) || matches[0];
+        }
+
         // Check if already authenticated
         window.onload = async function() {
+            // Before anything waits: the password should not sit in the address bar.
+            doorLink = readDoorLink();
+
             // Always fetch events first (needed for login screen dropdown)
             await loadLoginEvents();
 
+            // The show the link is for, if its password is a real one.
+            const linkedEvent = doorLink ? eventForPassword(doorLink.pw, doorLink.event) : null;
+
+            let resumeBlockedByLink = false;
             if (localStorage.getItem('scanner_authenticated') === 'true') {
                 // 24h auto-logout — if the saved login is stale, clear state and
                 // require re-auth before honouring the saved session.
@@ -442,7 +484,14 @@
                 } else {
                     const savedEventId = localStorage.getItem('selected_event_id');
                     const savedEvent = availableEvents.find(e => e.id === savedEventId);
-                    if (savedEvent) {
+                    // The link is for a different show from the one this device
+                    // is unlocked for (the second show of the night). Ask again,
+                    // filled in, rather than open the scanner on the wrong show.
+                    // Nothing is cleared until they tap Unlock.
+                    const linkIsForAnotherShow = !!(savedEvent && linkedEvent && linkedEvent.name !== savedEvent.name);
+                    if (linkIsForAnotherShow) {
+                        resumeBlockedByLink = true;
+                    } else if (savedEvent) {
                         scannerName = localStorage.getItem('scanner_name') || '';
                         if (scannerName) {
                             showScanner();
@@ -463,7 +512,7 @@
                         }
                     }
                     // Saved event no longer valid — require re-auth
-                    clearAuthState();
+                    if (!resumeBlockedByLink) clearAuthState();
                 }
             }
 
@@ -475,6 +524,22 @@
             if (urlScannerName) {
                 const nameInput = document.getElementById('nameInput');
                 if (nameInput) nameInput.value = urlScannerName;
+            }
+
+            // Prefill the password from a Box Office link, and say which show
+            // it opens. Like the name, it only seeds the box: nothing unlocks
+            // until the operator taps Unlock Scanner.
+            if (doorLink) {
+                document.getElementById('passwordInput').value = doorLink.pw;
+                if (resumeBlockedByLink) {
+                    const savedName = localStorage.getItem('scanner_name') || '';
+                    if (savedName) document.getElementById('nameInput').value = savedName;
+                }
+                if (linkedEvent) {
+                    const note = document.getElementById('doorLinkNote');
+                    note.textContent = 'Opening: ' + linkedEvent.name;
+                    note.style.display = 'block';
+                }
             }
 
             // Allow Enter key to submit
@@ -569,7 +634,7 @@
             }
 
             // Find the event that matches this password
-            const event = availableEvents.find(e => e.scannerPassword && e.scannerPassword === password);
+            const event = eventForPassword(password, doorLink ? doorLink.event : '');
 
             if (!event) {
                 errorMsg.textContent = 'Incorrect password. Please try again.';
