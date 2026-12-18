@@ -87,10 +87,21 @@ module.exports = async function handler(req, res) {
                 const paymentIntent = await stripe.paymentIntents.retrieve(session.payment_intent, {
                     expand: ['latest_charge.balance_transaction']
                 });
-                const fee = paymentIntent.latest_charge?.balance_transaction?.fee;
+                const bt = paymentIntent.latest_charge?.balance_transaction;
+                const fee = bt?.fee;
                 if (fee !== undefined) {
-                    stripeFee = fee / 100; // Convert pence to pounds
-                    console.log(`Stripe fee: £${stripeFee}`);
+                    // Stripe states the fee in the currency the money LANDS in.
+                    // A sale in a currency the account holds no balance for (AUD
+                    // today) is converted to GBP, so its fee arrives in pounds
+                    // while every other figure on the ticket is in dollars. Put
+                    // it back into the sale's currency: amount × exchange_rate =
+                    // settled amount, so fee ÷ exchange_rate = fee in the sale's
+                    // currency. GBP and EUR sales are not converted
+                    // (exchange_rate is null) and are stored exactly as before.
+                    const rate = Number(bt.exchange_rate);
+                    const minor = Number.isFinite(rate) && rate > 0 ? Math.round(fee / rate) : fee;
+                    stripeFee = minor / 100; // minor units to major
+                    console.log(`Stripe fee: ${stripeFee}${minor !== fee ? ` (converted from ${fee / 100} ${bt.currency} at ${rate})` : ''}`);
                 }
             } catch (feeError) {
                 console.error('Warning: Could not retrieve Stripe fee:', feeError.message);
