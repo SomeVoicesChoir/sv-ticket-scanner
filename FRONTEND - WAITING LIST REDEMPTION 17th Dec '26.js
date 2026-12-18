@@ -448,7 +448,7 @@
   }
 
   function currencyToSymbol(code) {
-    const map = { GBP: '£', EUR: '€', USD: '$' };
+    const map = { GBP: '£', EUR: '€', USD: '$', AUD: 'A$' };
     return map[String(code || 'GBP').toUpperCase()] || '£';
   }
 
