@@ -1,6 +1,9 @@
 {
   "name": "sv-ticket-generator",
   "version": "1.0.0",
+  "scripts": {
+    "check:charged": "node scripts/check-ticket-charged.js"
+  },
   "dependencies": {
     "airtable": "^0.12.2",
     "jsonwebtoken": "^9.0.3",

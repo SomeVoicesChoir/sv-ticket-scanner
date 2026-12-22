@@ -117,6 +117,10 @@ GOOGLE_WALLET_SERVICE_ACCOUNT_JSON     # Full contents of service-account.json (
 - `Stripe Session ID` — Groups tickets from same checkout
 - `Amount Paid` — Total paid in GBP
 - `Stripe Fees` — Calculated per-ticket Stripe fee
+- `Charged (this ticket)` (`fldxtkRqZJlfKgAX0`) — what THIS ticket cost the buyer: its type's price line plus its booking-fee line from the order's own Stripe lines, after any promotion code (Dec 2026). `Refunded (this ticket)` (`fldlyYMQi8zPlc9ZG`) is written 0 beside it; sv-app's Ticketing Desk fills it when a ticket is refunded. Tickets `{Amount Paid per Ticket}` is charged minus refunded, and that is the income every show's `{Gross Income}` adds up, so it must be what was paid and not today's price list. Rule in `lib/ticketCharged.js`, pinned by `npm run check:charged`, which runs the real webhook against a made-up Stripe and Airtable.
+  - ⚠️ **The ticket matters more than the figure.** Stripe's lines unreadable, lines that do not line up with `ticketsData`, the rule failing to load: the tickets are made exactly as before with the field BLANK (a blank falls back to today's price), never a guess. If Airtable refuses a row carrying the two fields (422), the ticket is made again without them; only on 422, because any other failure may have landed.
+  - ⚠️ **`lib/ticketCharged.js` is a second copy of sv-app's `lib/ticketIncomeRules.js`** (`spreadMinor`, `chargedPerEntry`). Change one, change both; sv-app's `check:ticketincome` runs the two against each other.
+  - ⚠️ **The rule depends on the ORDER of the checkout's Stripe lines**: price lines, then "Booking Fee" lines, then a companion's £0 line (`create-ticket-checkout.js`, `waiting-list/redeem-checkout.js`). Reorder them, rename "Booking Fee", or add another kind of line, and every new ticket goes blank (nothing breaks; the income falls back to today's price).
 - `Ticket Number` — "1 of 3" format
 - `Status` — "Valid" or "Used"
 - `Checked In` — Boolean (set by scanner)

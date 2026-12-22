@@ -1,6 +1,16 @@
 const fetch = require('node-fetch');
 const stripe = require('stripe')(process.env.STRIPE_TICKET_SECRET_KEY);
 
+// What each ticket was charged (lib/ticketCharged.js). Loaded inside a try so
+// that if it ever fails to load, tickets are still made exactly as before,
+// with {Charged (this ticket)} left blank.
+let ticketCharged = null;
+try {
+    ticketCharged = require('../lib/ticketCharged');
+} catch (loadError) {
+    console.error('Warning: lib/ticketCharged could not be loaded; Charged will be left blank:', loadError.message);
+}
+
 // CRITICAL: Tell Vercel to NOT parse the body - we need raw bytes for signature verification
 exports.config = {
     api: {
@@ -137,11 +147,30 @@ module.exports = async function handler(req, res) {
                 console.log(`Fee split: first ticket £${firstTicketFee}, remaining tickets £${perTicketFee} each`);
             }
 
+            // What each ticket was charged, from this order's own Stripe lines:
+            // its type's price line plus its booking-fee line, after any
+            // promotion code. Tickets' income is {Charged (this ticket)} less
+            // {Refunded (this ticket)}; a ticket with no charge written falls
+            // back to today's price, so every failure here leaves it BLANK
+            // and never blocks or guesses.
+            let chargedUnits = null; // one list per ticket type, one figure (minor units) per ticket
+            if (ticketCharged) {
+                try {
+                    const lineItems = await stripe.checkout.sessions.listLineItems(session.id, { limit: 100 });
+                    chargedUnits = ticketCharged.chargedForSession(session, ticketsArray, lineItems);
+                    if (!chargedUnits) {
+                        console.error(`Warning: the Stripe lines of ${session.id} did not line up with its tickets; Charged left blank`);
+                    }
+                } catch (chargedError) {
+                    console.error('Warning: could not work out what each ticket was charged:', chargedError.message);
+                }
+            }
+
             // Create tickets for each type
             const ticketPromises = [];
             let ticketNumber = 0;
             
-            ticketsArray.forEach(ticketType => {
+            ticketsArray.forEach((ticketType, typeIndex) => {
                 for (let i = 0; i < ticketType.quantity; i++) {
                     ticketNumber++;
                     ticketPromises.push(createTicketRecord({
@@ -161,7 +190,8 @@ module.exports = async function handler(req, res) {
                         totalTickets: totalTickets,
                         currency: metadata.currency || 'GBP',
                         mailingListOptIn: metadata.mailingListOptIn === 'true',
-                        stripeFee: ticketNumber === 1 ? firstTicketFee : perTicketFee
+                        stripeFee: ticketNumber === 1 ? firstTicketFee : perTicketFee,
+                        chargedMinor: chargedUnits ? chargedUnits[typeIndex][i] : null
                     }));
                 }
             });
@@ -192,7 +222,10 @@ module.exports = async function handler(req, res) {
                     currency: metadata.currency || 'GBP',
                     mailingListOptIn: metadata.mailingListOptIn === 'true',
                     isCompanion: true,
-                    stripeFee: null
+                    stripeFee: null,
+                    // A companion ticket is free. Written only when the rest of the
+                    // order was worked out, so an order is all filled or all blank.
+                    chargedMinor: chargedUnits ? 0 : null
                 });
                 
                 console.log('Created companion ticket');
@@ -328,15 +361,38 @@ async function createTicketRecord(ticketData) {
     if (ticketData.stripeFee !== null && ticketData.stripeFee !== undefined) {
         fields['Stripe Fees'] = ticketData.stripeFee;
     }
-    
-    const response = await fetch(url, {
+
+    // What this ticket was charged, and nothing refunded yet. By field id, so
+    // a renamed column cannot break the write.
+    const income = {};
+    if (ticketCharged && Number.isInteger(ticketData.chargedMinor) && ticketData.chargedMinor >= 0) {
+        income[ticketCharged.CHARGED_FIELD_ID] = ticketData.chargedMinor / 100;
+        income[ticketCharged.REFUNDED_FIELD_ID] = 0;
+    }
+    const withIncome = Object.keys(income).length > 0;
+
+    const post = (body) => fetch(url, {
         method: 'POST',
         headers: {
             'Authorization': `Bearer ${CONFIG.apiKey}`,
             'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ fields })
+        body: JSON.stringify({ fields: body })
     });
+
+    let response = await post(withIncome ? { ...fields, ...income } : fields);
+
+    // ⚠️ THE TICKET MATTERS MORE THAN ITS INCOME FIGURE. Airtable answers 422
+    // and creates NOTHING if one field is not accepted (a deleted field, a
+    // changed type). If that happens with the two income fields in the row,
+    // make the ticket again without them, exactly as before they existed.
+    // Only on 422: Airtable refused the row, so no ticket was made by the
+    // first try. Any other failure is thrown as it always was.
+    if (!response.ok && withIncome && response.status === 422) {
+        const refusal = await response.text();
+        console.error(`Warning: Airtable refused a ticket with its income fields; creating it without them: ${refusal}`);
+        response = await post(fields);
+    }
 
     if (!response.ok) {
         const error = await response.text();
